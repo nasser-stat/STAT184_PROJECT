@@ -1,0 +1,324 @@
+---
+title: "Final Project Report"
+subtitle: STAT 184 Course Project
+author: Suleman Khan, Nasser Alanazi
+date: "13 Aug 2025"
+format:
+  pdf:
+    toc: true
+    number-sections: true
+execute:
+  echo: false
+  warning: false
+  message: false
+fig-pos: "H"
+header-includes:
+  - \usepackage{float}
+editor: source
+---
+
+# Introduction
+
+We study links between climate, costs, and popularity, and how area and density relate to safety and stability. Our goal is to give clear, reproducible answers for three questions using simple exploratory analysis.
+
+# Research Questions
+
+1. Is a better climate linked to higher popularity, and does this hold inside low cost and high cost groups?
+2. Do countries with smaller area tend to have higher population density, and do higher densities relate to lower safety or stability?
+3. Which countries have high health and safety while keeping moderate costs?
+
+# Background Information
+
+We use country level indicators for quality of life and a population density file. We clean the data, join by country, and then make plots and tables. We treat results as associations, not cause and effect. To answer the questions, we compare groups by medians, draw simple scatter plots with straight line smoothers, and summarize with small tables.
+
+# Data Summary {#sec-data-summary}
+
+## Provenance and Scope
+
+* **Primary**: `quality_of_life.csv` (137 × 8): country, stability, rights, health, safety, climate, costs, popularity. Public compilation.
+* **Secondary**: `population_density.csv` (~91 × 4): country, area, population, pop_per_km_sq. Public dataset.
+
+A row is a country. We focus on climate, costs, popularity, health, safety (primary) and area, pop_per_km_sq (secondary). We create: `costs_group` (high or low by median), `density_group` (high or low by median), and a logical `moderate_cost` flag for costs at or below the median.
+
+**Sample size.** After the inner join, we analyze the countries shown in @tbl-summary-by-cost (for example, 30 low cost and 33 high cost, total 63 in our run).
+
+## Data Wrangling / Cleaning (Overview)
+
+We read both files and coerce numeric fields. We inner join on country so all visuals use the same countries. We compute medians, build the two groups, and define a small helper function. We also reshape health and safety to long and wide forms to show a pivot. Finally, we keep a loop made summary and sample sizes. The code runs as hidden chunks below and again, for record, in the Code Appendix.
+
+## Load and Prepare (Hidden Code)
+
+```{r}
+#| label: load-and-prepare
+#| echo: false
+#| warning: false
+#| message: false
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+
+ql <- read.csv("quality_of_life.csv", stringsAsFactors = FALSE)
+pd <- read.csv("population_density.csv", stringsAsFactors = FALSE)
+
+for (c in c("stability","rights","health","safety","climate","costs","popularity")) if (c %in% names(ql)) ql[[c]] <- as.numeric(ql[[c]])
+for (c in c("area","pop_per_km_sq")) if (c %in% names(pd)) pd[[c]] <- as.numeric(pd[[c]])
+
+pd$country[pd$country == "Macao "]     <- "Macao"
+pd$country[pd$country == "Hong Kong "] <- "Hong Kong"
+
+joined <- dplyr::inner_join(ql, pd, by = "country")
+unmatched_from_primary   <- dplyr::anti_join(ql, pd, by = "country")
+unmatched_from_secondary <- dplyr::anti_join(pd, ql, by = "country")
+
+med_cost    <- median(joined$costs, na.rm = TRUE)
+med_density <- median(joined$pop_per_km_sq, na.rm = TRUE)
+
+joined <- dplyr::mutate(
+  joined,
+  costs_group   = ifelse(costs > med_cost, "High cost", "Low cost"),
+  density_group = ifelse(pop_per_km_sq > med_density, "High density", "Low density")
+)
+
+moderate_cost <- function(x, cutoff) x <= cutoff
+joined <- dplyr::mutate(joined, moderate_cost = moderate_cost(costs, med_cost))
+
+scores_long <- joined %>%
+  dplyr::select(country, health, safety) %>%
+  tidyr::pivot_longer(cols = c(health, safety), names_to = "metric", values_to = "score")
+
+scores_wide <- scores_long %>%
+  tidyr::pivot_wider(names_from = metric, values_from = score)
+
+density_levels <- c("Low density","High density")
+density_medians <- data.frame(density_group = density_levels, median_safety = NA_real_)
+for (i in seq_along(density_levels)) {
+  g <- density_levels[i]
+  density_medians$median_safety[i] <- median(joined$safety[joined$density_group == g], na.rm = TRUE)
+}
+
+summary_by_cost <- joined %>%
+  dplyr::group_by(costs_group) %>%
+  dplyr::summarize(
+    n = dplyr::n(),
+    mean_popularity = mean(popularity, na.rm = TRUE),
+    mean_climate    = mean(climate, na.rm = TRUE)
+  )
+
+q3_table <- joined %>%
+  dplyr::filter(health >= median(health, na.rm=TRUE),
+                safety >= median(safety, na.rm=TRUE),
+                costs  <= med_cost) %>%
+  dplyr::arrange(costs) %>%
+  dplyr::select(country, health, safety, costs) %>%
+  dplyr::rename(Country = country, Health = health, Safety = safety, Costs = costs)
+
+n_primary   <- nrow(ql)
+n_secondary <- nrow(pd)
+n_joined    <- nrow(joined)
+```
+
+# EDA: Visuals and Tables
+
+We now move from preparation to visuals and tables. We keep labels simple and link figures and tables in the text.
+
+## Q1: Climate and popularity within cost groups
+
+We check the climate and popularity link inside each cost level and color by density group for context (@fig-q1). The smoother helps show direction. **Takeaway:** within low cost countries, popularity increases with climate. Within high cost countries the trend is weaker.
+
+```{r}
+#| label: fig-q1
+#| echo: false
+#| fig-cap: "Climate vs Popularity by cost group, colored by density group."
+#| fig-width: 7
+#| fig-height: 4.5
+#| fig-pos: "H"
+ggplot(joined, aes(climate, popularity, color = density_group)) +
+  geom_point() +
+  geom_smooth(method = "lm", se = FALSE) +
+  facet_grid(. ~ costs_group) +
+  labs(x = "Climate", y = "Popularity", title = "Climate vs Popularity by Cost Group")
+```
+
+We also summarize by cost group in @tbl-summary-by-cost.
+
+```{r}
+#| label: tbl-summary-by-cost
+#| echo: false
+#| tbl-cap: "Summary by cost group."
+summary_by_cost_disp <- summary_by_cost %>%
+  dplyr::rename(`Cost Group` = costs_group,
+                Countries = n,
+                `Mean Popularity` = mean_popularity,
+                `Mean Climate` = mean_climate)
+knitr::kable(summary_by_cost_disp, digits = 2)
+```
+
+## Q2: Area, density, and safety (and stability)
+
+We compare area to population density (@fig-q2a). **Takeaway:** the inverse pattern is visible. Smaller area tends to pair with higher density.
+
+```{r}
+#| label: fig-q2a
+#| echo: false
+#| fig-cap: "Area vs Population Density."
+#| fig-width: 7
+#| fig-height: 4.5
+#| fig-pos: "H"
+ggplot(joined, aes(area, pop_per_km_sq)) +
+  geom_point() +
+  labs(x = "Area (km^2)", y = "People per km^2", title = "Area vs Population Density")
+```
+
+Next, we compare safety by density group (@fig-q2b) and, if present, stability too (@fig-q2c). **Takeaway (safety):** in our data, median safety is higher for high density countries (about 92) than for low density (about 89), as shown in @tbl-median-safety.
+
+```{r}
+#| label: fig-q2b
+#| echo: false
+#| fig-cap: "Safety by density group."
+#| fig-width: 6.5
+#| fig-height: 4.2
+#| fig-pos: "H"
+ggplot(joined, aes(density_group, safety)) +
+  geom_boxplot() +
+  labs(x = "Density group", y = "Safety", title = "Safety by Density Group")
+```
+
+```{r}
+#| label: fig-q2c
+#| echo: false
+#| fig-cap: "Stability by density group."
+#| fig-width: 6.5
+#| fig-height: 4.2
+#| fig-pos: "H"
+if ("stability" %in% names(joined)) {
+  ggplot(joined, aes(density_group, stability)) +
+    geom_boxplot() +
+    labs(x = "Density group", y = "Stability", title = "Stability by Density Group")
+}
+```
+
+```{r}
+#| label: tbl-median-safety
+#| echo: false
+#| tbl-cap: "Median safety by density group."
+density_medians_disp <- density_medians %>%
+  dplyr::rename(`Density Group` = density_group,
+                `Median Safety` = median_safety)
+knitr::kable(density_medians_disp, digits = 2)
+```
+
+## Q3: High health and safety with moderate costs
+
+**Rule used here:** moderate cost means at or below the median cost. We list countries that meet the three conditions in @tbl-q3-candidates.
+
+```{r}
+#| label: tbl-q3-candidates
+#| echo: false
+#| tbl-cap: "Countries with high health and safety and moderate costs."
+knitr::kable(q3_table, digits = 1)
+```
+
+# Conclusion
+
+We used simple visuals and summaries to study three questions. The plots show a positive climate and popularity link within low cost countries, a clear inverse area and density pattern, and slightly higher median safety in high density countries. **Limits:** the indices are composites, the results are associations, and the inner join keeps only countries found in both files.
+
+# References
+
+* Pant, M. (Kaggle contributor). *Quality of Life* (`quality_of_life.csv`). Kaggle Dataset. URL: https://www.kaggle.com/datasets/madhurpant/world-population-data (accessed 12 Aug 2025).  
+* Kaggle Community. *World Population Data* (`population_density.csv`). Kaggle Dataset. URL: https://www.kaggle.com/datasets/madhurpant/world-population-data (accessed 12 Aug 2025).  
+* Quarto Project. *Authoring and Chunk Options*. https://quarto.org (accessed 13 Aug 2025).  
+* Çetinkaya-Rundel, M. *ggplot2 Penguin Example Slides*. https://datasciencebox.org/course-materials/_slides/u2-d02-ggplot2/u2-d02-ggplot2.html (accessed 13 Aug 2025).
+
+# Code Appendix
+
+All code is shown below for transparency. It is the same code used in the report body, shown here as text only.
+
+```{r}
+#| label: appendix-code
+#| echo: true
+#| eval: false
+#| warning: false
+#| message: false
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+
+ql <- read.csv("quality_of_life.csv", stringsAsFactors = FALSE)
+pd <- read.csv("population_density.csv", stringsAsFactors = FALSE)
+
+for (c in c("stability","rights","health","safety","climate","costs","popularity")) if (c %in% names(ql)) ql[[c]] <- as.numeric(ql[[c]])
+for (c in c("area","pop_per_km_sq")) if (c %in% names(pd)) pd[[c]] <- as.numeric(pd[[c]])
+
+pd$country[pd$country == "Macao "]     <- "Macao"
+pd$country[pd$country == "Hong Kong "] <- "Hong Kong"
+
+joined <- dplyr::inner_join(ql, pd, by = "country")
+unmatched_from_primary   <- dplyr::anti_join(ql, pd, by = "country")
+unmatched_from_secondary <- dplyr::anti_join(pd, ql, by = "country")
+
+med_cost    <- median(joined$costs, na.rm = TRUE)
+med_density <- median(joined$pop_per_km_sq, na.rm = TRUE)
+
+joined <- dplyr::mutate(
+  joined,
+  costs_group   = ifelse(costs > med_cost, "High cost", "Low cost"),
+  density_group = ifelse(pop_per_km_sq > med_density, "High density", "Low density")
+)
+
+moderate_cost <- function(x, cutoff) x <= cutoff
+joined <- dplyr::mutate(joined, moderate_cost = moderate_cost(costs, med_cost))
+
+scores_long <- joined %>%
+  dplyr::select(country, health, safety) %>%
+  tidyr::pivot_longer(cols = c(health, safety), names_to = "metric", values_to = "score")
+
+scores_wide <- scores_long %>%
+  tidyr::pivot_wider(names_from = metric, values_from = score)
+
+density_levels <- c("Low density","High density")
+density_medians <- data.frame(density_group = density_levels, median_safety = NA_real_)
+for (i in seq_along(density_levels)) {
+  g <- density_levels[i]
+  density_medians$median_safety[i] <- median(joined$safety[joined$density_group == g], na.rm = TRUE)
+}
+
+summary_by_cost <- joined %>%
+  dplyr::group_by(costs_group) %>%
+  dplyr::summarize(
+    n = dplyr::n(),
+    mean_popularity = mean(popularity, na.rm = TRUE),
+    mean_climate    = mean(climate, na.rm = TRUE)
+  )
+
+q3_table <- joined %>%
+  dplyr::filter(health >= median(health, na.rm=TRUE),
+                safety >= median(safety, na.rm=TRUE),
+                costs  <= med_cost) %>%
+  dplyr::arrange(costs) %>%
+  dplyr::select(country, health, safety, costs) %>%
+  dplyr::rename(Country = country, Health = health, Safety = safety, Costs = costs)
+
+n_primary   <- nrow(ql)
+n_secondary <- nrow(pd)
+n_joined    <- nrow(joined)
+
+ggplot(joined, aes(climate, popularity, color = density_group)) +
+  geom_point() +
+  geom_smooth(method = "lm", se = FALSE) +
+  facet_grid(. ~ costs_group) +
+  labs(x = "Climate", y = "Popularity", title = "Climate vs Popularity by Cost Group")
+
+ggplot(joined, aes(area, pop_per_km_sq)) +
+  geom_point() +
+  labs(x = "Area (km^2)", y = "People per km^2", title = "Area vs Population Density")
+
+ggplot(joined, aes(density_group, safety)) +
+  geom_boxplot() +
+  labs(x = "Density group", y = "Safety", title = "Safety by Density Group")
+
+if ("stability" %in% names(joined)) {
+  ggplot(joined, aes(density_group, stability)) +
+    geom_boxplot() +
+    labs(x = "Density group", y = "Stability", title = "Stability by Density Group")
+}
+```
